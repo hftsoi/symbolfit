@@ -24,7 +24,7 @@ Docs | Paper | Slides | Colab | pip | conda |
 
 **SymbolFit automatically finds closed-form functions that fit your data with uncertainty estimation, no manual guessing required.**
 
-SymbolFit was originally developed for experimental high-energy physics (HEP) analyses, but it works on any 1D, 2D, or higher-dimensional dataset where you need an interpretable parametric model with uncertainty estimates. You provide data points and SymbolFit returns a batch of candidate functions ranked by goodness-of-fit, each with optimized parameters and uncertainty estimates. All results are saved to CSV tables and PDF plots, ready for downstream use such as hypothesis testing in HEP.
+SymbolFit was originally developed for experimental high-energy physics (HEP) analyses, but it works on any 1D, 2D, or higher-dimensional dataset where you need an interpretable parametric model with uncertainty estimates. You provide data points and SymbolFit returns a batch of candidate functions of increasing complexity, each scored by goodness-of-fit, with optimized parameters and uncertainty estimates. All results are saved to CSV tables and PDF plots, ready for downstream use such as hypothesis testing in HEP.
 
 Under the hood, it chains three steps into a single pipeline:
 
@@ -35,6 +35,7 @@ Under the hood, it chains three steps into a single pipeline:
 - [Installation](#installation)
 - [Quick Start](#quick-start)
 - [Fit Your Own Data](#fit-your-own-data)
+- [Goodness of Fit After Choosing a Candidate](#goodness-of-fit-after-choosing-a-candidate)
 - [Documentation](#documentation)
 - [Citation](#citation)
 
@@ -137,7 +138,7 @@ When it finishes, six output files are produced:
 
 You can browse the output files from this example fit [here](https://github.com/hftsoi/symbolfit/tree/main/docs/demo/output_dir/toy_dataset_1).
 
-> **Tip:** The function space is vast. Each run with `random_seed = None` explores different regions and returns a different batch of candidates. If the first run doesn't produce a satisfactory fit, simply rerun with the same config. After several runs, if results are still unsatisfactory, try adjusting the PySR config (e.g., different operators or higher `max_complexity`) and the various fit options.
+> **Tip:** The function space is vast. Each run with `random_seed = None` explores different regions and returns a different batch of candidates. If the first run doesn't produce a satisfactory fit, simply rerun with the same config. After several runs, if results are still unsatisfactory, try adjusting the PySR config (e.g., different operators or higher `max_complexity`) and the various fit options. Note that choosing among runs this way also makes the in-sample p-value of the candidate you keep optimistic (see [below](#goodness-of-fit-after-choosing-a-candidate)).
 
 ## Fit Your Own Data
 
@@ -146,6 +147,10 @@ To fit your own data, replace the `x`, `y`, `y_up`, `y_down` with your own Pytho
 **No input uncertainties?** Simply omit `y_up` and `y_down` (they default to 1), and set `fit_y_unc = False` for an unweighted least-squares fit.
 
 **Custom PySR config:** The default PySR config includes simple operators (`+`, `*`, `/`, `^`). For your data, you may want to customize this and put some equation constraints. See the [PySR config examples](https://hftsoi.github.io/symbolfit/demo/pysr_configs/) in the docs.
+
+## Goodness of Fit After Choosing a Candidate
+
+The reported p-value assumes the functional form was fixed in advance. Since PySR chooses the form on the same data, and you then choose among the candidates (possibly over several runs), **the in-sample p-value of the candidate you choose is optimistic**. To get an honest goodness of fit, score the candidates on independent validation data (`y_val`) or held-out points (`holdout_every_k`), or calibrate the p-value with toys (`toys_full_pipeline()`). This matters especially before using a function to interpolate into a blinded region. See [goodness of fit and model selection](https://hftsoi.github.io/symbolfit/gof/).
 
 ## Documentation
 Full documentation with tutorials, demo fits, and API reference is available [here](https://hftsoi.github.io/symbolfit). Introductory slides can also be found [here](https://github.com/hftsoi/symbolfit/blob/main/symbolfit.pdf).

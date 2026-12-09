@@ -59,8 +59,9 @@ def compact_columns(func_candidates):
     """
     Columns of the compact results (candidates_compact.csv and print_candidate()),
     keeping only those that exist: 'NDF', 'Chi2', 'Chi2/NDF', 'p-value' do not exist
-    if y_up/y_down were not considered in fits, and the ROF columns do not exist in
-    results from symbolfit <= 0.2.7.
+    if y_up/y_down were not considered in fits, the ROF columns do not exist in
+    results from symbolfit <= 0.2.7, and the validation columns exist only with
+    validation data.
 
     Arguments
     ---------
@@ -88,6 +89,11 @@ def compact_columns(func_candidates):
         "Chi2",
         "Chi2/NDF",
         "p-value",
+        "RMSE (validation)",
+        "NDF (validation)",
+        "Chi2 (validation)",
+        "Chi2/NDF (validation)",
+        "p-value (validation)",
     ]
 
     return [column for column in columns if column in func_candidates.columns]
