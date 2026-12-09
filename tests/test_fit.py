@@ -1,3 +1,5 @@
+import pytest
+
 from symbolfit.symbolfit import *
 from pysr import PySRRegressor
 import sympy
@@ -40,6 +42,7 @@ pysr_config = PySRRegressor(
 
 output_dir = 'pytest_output'
 
+@pytest.mark.slow
 def test_fit():
     model = SymbolFit(
         x=x,

@@ -128,7 +128,7 @@ When it finishes, six output files are produced:
 
 | File | What it contains |
 |------|-----------------|
-| `candidates.csv` | All candidate functions with parameters, uncertainties, covariance matrices, and goodness-of-fit scores |
+| `candidates.csv` | All candidate functions with parameters, uncertainties, covariance matrices, re-optimization status (`ROF status`: whether any parameters were held fixed at their PySR values), and goodness-of-fit scores |
 | `candidates_compact.csv` | Compact version with only final functions, parameters, and key metrics |
 | `candidates.pdf` | Each candidate plotted against data, with per-parameter uncertainty variations and residual panels |
 | `candidates_sampling.pdf` | Total uncertainty bands from Monte Carlo parameter sampling (1D only) |
