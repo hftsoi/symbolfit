@@ -233,7 +233,9 @@ def add_gof(func_candidates, x, y, y_up, y_down, dim):
             RMSE (before refit): root-mean-square-error of the PySR function before refit with LMFIT,
             RMSE: after refit with LMFIT,
             R2: coefficient of determination,
-            NDF: number of degrees of freedom,
+            NDF: number of degrees of freedom, i.e. number of data points minus number of parameters
+                 in the function, including those held fixed at their PySR values in the refit
+                 (used for both the functions before and after refit),
             Chi2 (before refit): Chi2 of the PySR function before refit with LMFIT,
             Chi2: after refit with LMFIT,
             Chi2/NDF (before refit): similar as above,
@@ -284,14 +286,12 @@ def add_gof(func_candidates, x, y, y_up, y_down, dim):
             chi2 = np.sum(residual**2 / y_unc**2)
             chi2_pysr = np.sum(residual_pysr**2 / y_unc_pysr**2)
 
-            # NDF = number of independent data point - number of varying parameters in the function.
-            num_free_param = 0
-            if len(func_candidate["Parameters: (best-fit, +1, -1)"]) > 0:
-                for j in range(len(func_candidate["Parameters: (best-fit, +1, -1)"])):
-                    if func_candidate["Parameters: (best-fit, +1, -1)"][f"a{j + 1}"][1] > 0:
-                        num_free_param += 1
+            # NDF = number of independent data points - number of fitted parameters in the function.
+            # Parameters held fixed in the re-optimization (ROF) are counted too: PySR fitted their
+            # values to the same data, and the function before ROF has all its constants fitted.
+            num_fitted_param = len(get_param_names(func_candidate["Parameterized equation, unscaled"]))
 
-            ndf = y.size - num_free_param
+            ndf = y.size - num_fitted_param
 
             if ndf > 0:
                 chi2_ndf = chi2 / ndf
@@ -300,10 +300,10 @@ def add_gof(func_candidates, x, y, y_up, y_down, dim):
                 p_value_pysr = scipy.stats.chi2.sf(chi2_pysr, ndf)
 
             else:
-                # As many free parameters as data points: the function can pass through every point,
+                # As many fitted parameters as data points: the function can pass through every point,
                 # so Chi2/NDF and p-values are undefined and the parameter errors are not meaningful.
                 print(
-                    f"Note: candidate #{i} has {num_free_param} free parameters for {y.size} data points "
+                    f"Note: candidate #{i} has {num_fitted_param} fitted parameters for {y.size} data points "
                     f"(NDF = {ndf}), so its Chi2/NDF and p-values are set to NaN "
                     "and its parameter errors are not meaningful."
                 )

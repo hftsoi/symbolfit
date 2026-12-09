@@ -60,9 +60,11 @@ However, there are only 3 final varying parameters: `a5`, `a6`, `a7`, as can be 
 
 `{'a1': (-5.64, 0, 0), 'a2': (5.76e-13, 0, 0), 'a3': (5.92e-09, 0, 0), 'a4': (7.69e-05, 0, 0), 'a5': (0.000573849, 3.16e-05, -3.16e-05), 'a6': (0.409393, 0.0172, -0.0172), 'a7': (2.61919e+20, 2.13e+18, -2.13e+18)}`
 
-where `a1`, `a2`, `a3`, `a4` have zeros at both +1 and -1 unc entries, meaning they were both held fixed during the re-optimization.
-This is because during the re-optimization loop, the objective function was too complex to minimize, therefore some parameters are held fixed to lower the number of degrees of freedom in order to achieve a better fit.
+where `a1`, `a2`, `a3`, `a4` have zeros at both +1 and -1 unc entries, meaning they were held fixed at their PySR values during the re-optimization (`ROF status` is `partial_fixed`).
+This happens when the re-optimization with all parameters floating fails, or gives a parameter with a relative uncertainty above `max_stderr`, so the fit is retried with some parameters held fixed.
 This is common when the functions or the distribution shapes are not very simple.
+A parameter held fixed has no uncertainty and is not varied in the plots below, but PySR still fitted its value to the same data, so it counts towards the number of fitted parameters in NDF.
+The outputs on this page were made with symbolfit <= 0.2.7, which did not count such parameters, so for this candidate they show NDF = 39 and p-value = 0.324 instead of NDF = 35 and p-value = 0.18.
 
 To see how this candidate function behaves when each of these 3 parameters is varied to its +/-1 sigma value:
 
