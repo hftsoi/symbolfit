@@ -31,6 +31,111 @@ def round_a_number(number, sig_fig=6):
         return number
 
 
+def get_param_names(func_str):
+    """
+    Get the names of the parameters (a1, a2, ...) that appear in a parameterized function,
+    sorted by their index.
+
+    The parameters are counted from the function itself rather than from the
+    parameterization dictionary, which can hold an entry that the function does not use
+    (https://github.com/hftsoi/symbolfit/issues/18).
+
+    Arguments
+    ---------
+    func_str (str):
+        Parameterized function, e.g. 'a1*x0 + exp(a2*x0)'.
+
+
+    Returns
+    -------
+    param_names (list):
+        E.g. ['a1', 'a2'].
+    """
+
+    return sorted(set(re.findall(r"\b(a\d+)\b", func_str)), key=lambda name: int(name[1:]))
+
+
+def compact_columns(func_candidates):
+    """
+    Columns of the compact results (candidates_compact.csv and print_candidate()),
+    keeping only those that exist: 'NDF', 'Chi2', 'Chi2/NDF', 'p-value' do not exist
+    if y_up/y_down were not considered in fits, the ROF columns do not exist in
+    results from symbolfit <= 0.2.7, and the validation columns exist only with
+    validation data.
+
+    Arguments
+    ---------
+    func_candidates (pd.dataframe):
+        Dataframe containing all candidate functions after fits.
+
+
+    Returns
+    -------
+    columns (list):
+        Column names.
+    """
+
+    columns = [
+        "Parameterized equation, unscaled",
+        "Parameters: (best-fit, +1, -1)",
+        "Covariance",
+        "Correlation",
+        "ROF status",
+        "Num params",
+        "Num params floating",
+        "RMSE",
+        "R2",
+        "NDF",
+        "Chi2",
+        "Chi2/NDF",
+        "p-value",
+        "RMSE (validation)",
+        "NDF (validation)",
+        "Chi2 (validation)",
+        "Chi2/NDF (validation)",
+        "p-value (validation)",
+    ]
+
+    return [column for column in columns if column in func_candidates.columns]
+
+
+def print_rof_summary(func_candidates):
+    """
+    Print how many candidates had all, some or none of their parameters re-optimized
+    in the re-optimization fit (ROF), from the 'ROF status' column.
+
+    Arguments
+    ---------
+    func_candidates (pd.dataframe):
+        Dataframe containing all candidate functions after fits.
+    """
+
+    statuses = ["ok", "partial_fixed", "fallback_pysr", "no_params"]
+    counts = {status: int((func_candidates["ROF status"] == status).sum()) for status in statuses}
+
+    print(
+        f"Note: re-optimization (ROF) status of the {len(func_candidates)} candidates: "
+        + ", ".join(f"{counts[status]} {status}" for status in statuses)
+        + "."
+    )
+
+    if counts["partial_fixed"] > 0:
+        print("  partial_fixed: some parameters were held fixed at their PySR values (see column 'Fixed params').")
+
+    if counts["fallback_pysr"] > 0:
+        fallback_idx = [str(i) for i in func_candidates.index[func_candidates["ROF status"] == "fallback_pysr"]]
+        print(
+            "  fallback_pysr: no re-optimization passed, so all parameters were kept at their PySR values "
+            f"(candidates #{', #'.join(fallback_idx)})."
+        )
+
+    if counts["partial_fixed"] + counts["fallback_pysr"] > 0:
+        print(
+            "  Parameters held fixed have no uncertainty and are not varied in the uncertainty plots, "
+            "but PySR fitted them to the same data, so they are counted in NDF.\n"
+        )
+
+
 def round_numbers_in_sympy_expr(sympy_expr, sig_fig=3):
     """
     Round all numbers in a sympy expression to a certain significant figure.

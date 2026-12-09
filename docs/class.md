@@ -10,3 +10,6 @@ This page is generated directly from the source code docstrings in
         - save_to_csv
         - plot_to_pdf
         - print_candidate
+        - rank_candidates
+        - toys_fixed_structure
+        - toys_full_pipeline

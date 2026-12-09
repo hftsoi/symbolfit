@@ -20,7 +20,7 @@ Docs | Paper | Slides | Colab | pip | conda |
 
 **SymbolFit automatically finds closed-form functions that fit your data with uncertainty estimation, no manual guessing required.**
 
-SymbolFit was originally developed for experimental high-energy physics (HEP) analyses, but it works on any 1D, 2D, or higher-dimensional dataset where you need an interpretable parametric model with uncertainty estimates. You provide data points and SymbolFit returns a batch of candidate functions ranked by goodness-of-fit, each with optimized parameters and uncertainty estimates. All results are saved to CSV tables and PDF plots, ready for downstream use such as hypothesis testing in HEP.
+SymbolFit was originally developed for experimental high-energy physics (HEP) analyses, but it works on any 1D, 2D, or higher-dimensional dataset where you need an interpretable parametric model with uncertainty estimates. You provide data points and SymbolFit returns a batch of candidate functions of increasing complexity, each scored by goodness-of-fit, with optimized parameters and uncertainty estimates. All results are saved to CSV tables and PDF plots, ready for downstream use such as hypothesis testing in HEP.
 
 Under the hood, it chains three steps into a single pipeline:
 
@@ -36,6 +36,7 @@ Under the hood, it chains three steps into a single pipeline:
 | Install and set up | [Installation](install.md) |
 | Run my first fit | [Quick Start](quick_start.md) |
 | Understand all options | [API Reference](class.md) |
+| Judge the goodness of fit of the candidate I choose | [Goodness of Fit](gof.md) |
 | See example fits on real data | [Demos](demo/input.md) |
 | Configure the function search | [PySR Configs](demo/pysr_configs.md) |
 
