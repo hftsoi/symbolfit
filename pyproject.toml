@@ -22,3 +22,8 @@ ignore = [
 
 [tool.ruff.lint.isort]
 known-first-party = ["symbolfit"]
+
+[tool.pytest.ini_options]
+markers = [
+    "slow: runs the full PySR search, which needs Julia (deselect with -m 'not slow')",
+]

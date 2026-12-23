@@ -127,9 +127,19 @@ class SymbolFit:
         during the LMFIT re-optimization stage. If any parameter exceeds this
         threshold, the fit is considered unreliable and is retried with fewer
         free parameters (some are held fixed at their initial values from PySR).
+        Combinations are tried with the fewest parameters held fixed first, and
+        within that in the order a1, a2, ...; the first combination that passes
+        is kept. If none passes, all parameters keep their PySR values.
 
         This acts as a quality gate by preventing the final results from
         containing parameters with meaninglessly large uncertainties.
+
+        The outcome is recorded per candidate in the `ROF status` column:
+        `ok` (all parameters re-optimized), `partial_fixed` (some held fixed,
+        listed in `Fixed params`), `fallback_pysr` (all kept at their PySR
+        values) or `no_params`. Parameters held fixed have no uncertainty and
+        are not varied in the uncertainty plots, but PySR fitted them to the
+        same data, so they are still counted in NDF.
 
         !!! tip
             Values of 10-40 work well in practice. Lower values are stricter
@@ -574,6 +584,10 @@ class SymbolFit:
             ci:
                 Confidence intervals for the fitted parameters
                 (more robust than standard errors from Minimizer).
+
+            Returns None instead if the function has no parameter, or if no combination of
+            varying/fixed parameters gave a fit passing max_stderr.
+            Which parameters were varied is in result.params[name].vary.
             """
 
             # Define the minimization objective for LMFIT (it takes residual^2).
@@ -644,6 +658,7 @@ class SymbolFit:
 
             result = None
             rel_errors = []
+            passed = False
 
             # Loop over the possible combinations of which parameters to vary/fixed in a fit.
             for vary_trial in range(len(vary_combo)):
@@ -699,10 +714,14 @@ class SymbolFit:
                         f" for bad fits {vary_trial + 1}/{len(vary_combo)}...\n"
                     )
 
+                    passed = True
                     break
 
-            # All combinations exhausted without a successful fit.
-            if result is None:
+            # All combinations exhausted without a successful fit:
+            # either every fit raised, or none passed max_stderr (the last combination,
+            # with all parameters held fixed, never passes since nothing floats).
+            # The caller then keeps the PySR values for all parameters.
+            if not passed:
                 print(
                     "    >>> all re-parameterization combinations exhausted,"
                     " no successful second-fit for this candidate.\n"
@@ -764,7 +783,16 @@ class SymbolFit:
                     1) 'Parameters: (best-fit, +1, -1)',
                     2) 'Covariance',
                     3) 'Correlation',
-                    4) 'Confidence interval'.
+                    4) 'Confidence interval',
+                    5) 'ROF status': 'ok' (all parameters re-optimized),
+                       'partial_fixed' (some held fixed at their PySR values),
+                       'fallback_pysr' (all kept at their PySR values) or
+                       'no_params' (nothing to fit),
+                    6) 'Num params': number of parameters in the function, all fitted to the data
+                       (by LMFIT, or by PySR for those held fixed in the re-optimization),
+                    7) 'Num params floating': number of parameters varied in the final LMFIT fit,
+                    8) 'Num params fixed': number of parameters held fixed at their PySR values,
+                    9) 'Fixed params': names of the parameters held fixed.
             """
 
             def get_val_err(param):
@@ -782,9 +810,16 @@ class SymbolFit:
             covariances = []
             correlations = []
             confidence_intervals = []
+            rof_statuses = []
+            num_params_all = []
+            num_params_floating = []
+            fixed_params_all = []
 
             for i in range(len(func_candidates)):
                 print(f"Re-optimizing parameterized candidate function {i + 1}/{len(func_candidates)}...")
+
+                # Parameters appearing in the function, all of which PySR fitted to the data.
+                param_names = get_param_names(func_candidates["Parameterized equation"][i])
 
                 # Do nothing for candidate without any parameter to fit.
                 if func_candidates["Parameterization"][i] == {}:
@@ -793,6 +828,11 @@ class SymbolFit:
                     covariances.append({})
                     correlations.append({})
                     confidence_intervals.append(None)
+
+                    rof_statuses.append("no_params")
+                    num_params_all.append(len(param_names))
+                    num_params_floating.append(0)
+                    fixed_params_all.append([])
 
                 else:
                     refitted_param = {}
@@ -808,8 +848,8 @@ class SymbolFit:
                         dim=dim,
                     )
 
-                    # refit_single returns None when all parameter combinations
-                    # fail to converge. Fall back to initial values with zero uncertainty.
+                    # refit_single returns None when no parameter combination gives a fit
+                    # passing max_stderr. Fall back to initial values with zero uncertainty.
                     if refit_result is None:
                         for j in range(len(func_candidates["Parameterization"][i])):
                             init_val = func_candidates["Parameterization"][i][f"a{j + 1}"]
@@ -820,8 +860,22 @@ class SymbolFit:
                         correlations.append({})
                         confidence_intervals.append(None)
 
+                        rof_statuses.append("fallback_pysr")
+                        num_params_all.append(len(param_names))
+                        num_params_floating.append(0)
+                        fixed_params_all.append(param_names)
+
                     else:
                         result, covariance, correlation, ci = refit_result
+
+                        # Record which parameters were actually varied in the final fit.
+                        floating = [name for name in param_names if result.params[name].vary]
+                        fixed = [name for name in param_names if not result.params[name].vary]
+
+                        rof_statuses.append("ok" if len(fixed) == 0 else "partial_fixed")
+                        num_params_all.append(len(param_names))
+                        num_params_floating.append(len(floating))
+                        fixed_params_all.append(fixed)
 
                         # Either all from standard least-square or all from ci.
                         for j in range(len(result.params)):
@@ -859,6 +913,13 @@ class SymbolFit:
             func_candidates["Covariance"] = covariances
             func_candidates["Correlation"] = correlations
             func_candidates["Confidence interval"] = confidence_intervals
+            func_candidates["ROF status"] = rof_statuses
+            func_candidates["Num params"] = num_params_all
+            func_candidates["Num params floating"] = num_params_floating
+            func_candidates["Num params fixed"] = [n - m for n, m in zip(num_params_all, num_params_floating)]
+            func_candidates["Fixed params"] = fixed_params_all
+
+            rof_columns = ["ROF status", "Num params", "Num params floating", "Num params fixed", "Fixed params"]
 
             try:
                 func_candidates = func_candidates[
@@ -872,6 +933,7 @@ class SymbolFit:
                         "Covariance",
                         "Correlation",
                     ]
+                    + rof_columns
                 ]
             except Exception:
                 func_candidates = func_candidates[
@@ -884,6 +946,7 @@ class SymbolFit:
                         "Covariance",
                         "Correlation",
                     ]
+                    + rof_columns
                 ]
 
             return func_candidates
@@ -904,6 +967,10 @@ class SymbolFit:
         # Compute goodness-of-fit scores.
         func_candidates = add_gof(func_candidates=func_candidates, x=x, y=y, y_up=y_up, y_down=y_down, dim=dim)
 
+        # Report how many candidates had parameters held fixed (or kept at PySR values),
+        # since these affect the parameter uncertainties and the plotted uncertainty bands.
+        print_rof_summary(func_candidates)
+
         # Remove intermediate files.
         # intermediate_files = glob('hall*')
         # for f in intermediate_files:
@@ -918,19 +985,35 @@ class SymbolFit:
     def save_to_csv(
         self,
         output_dir="./",
+        exclude_fallback=False,
     ):
         """
         Saves all candidate functions and their evaluation metrics to CSV files:
 
         1. `candidates.csv`: full results including intermediate fit details,
-           parameterization, covariance matrices, and goodness-of-fit metrics.
+           parameterization, covariance matrices, re-optimization status,
+           and goodness-of-fit metrics.
         2. `candidates_compact.csv`: compact version with only the final
-           functions, parameters, and key metrics for quick inspection.
+           functions, parameters, re-optimization status and key metrics
+           for quick inspection.
+
+        The `ROF status` column says whether all parameters were re-optimized
+        (`ok`), some were held fixed at their PySR values (`partial_fixed`, see
+        `Fixed params`), all were kept at their PySR values because no
+        re-optimization passed (`fallback_pysr`), or the function has no
+        parameter (`no_params`). `Num params` counts all parameters in the
+        function, which is what NDF is computed from; `Num params floating`
+        counts those varied in the final re-optimization.
 
         Parameters
         ----------
         output_dir : str
             Output directory. Created automatically if it does not exist.
+
+        exclude_fallback : bool
+            Leave out the `fallback_pysr` candidates from `candidates_compact.csv`.
+            Their parameters are the PySR values without uncertainties.
+            Candidates keep their numbers, and `candidates.csv` always has all of them.
         """
 
         func_candidates = self.func_candidates
@@ -952,33 +1035,12 @@ class SymbolFit:
         # Save the compact version removing intermediate info.
         print(f"Saving compact results >>> {output_dir}candidates_compact.csv")
 
-        try:
-            func_candidates[
-                [
-                    "Parameterized equation, unscaled",
-                    "Parameters: (best-fit, +1, -1)",
-                    "Covariance",
-                    "Correlation",
-                    "RMSE",
-                    "R2",
-                    "NDF",
-                    "Chi2",
-                    "Chi2/NDF",
-                    "p-value",
-                ]
-            ].to_csv(output_dir + "candidates_compact.csv")
+        func_candidates_compact = func_candidates[compact_columns(func_candidates)]
 
-        except Exception:
-            func_candidates[
-                [
-                    "Parameterized equation, unscaled",
-                    "Parameters: (best-fit, +1, -1)",
-                    "Covariance",
-                    "Correlation",
-                    "RMSE",
-                    "R2",
-                ]
-            ].to_csv(output_dir + "candidates_compact.csv")
+        if exclude_fallback and "ROF status" in func_candidates.columns:
+            func_candidates_compact = func_candidates_compact[func_candidates["ROF status"] != "fallback_pysr"]
+
+        func_candidates_compact.to_csv(output_dir + "candidates_compact.csv")
 
     def plot_to_pdf(
         self,
@@ -994,6 +1056,7 @@ class SymbolFit:
         cmap=None,
         contour=None,
         sampling_95quantile=False,
+        exclude_fallback=False,
     ):
         """
         Generates diagnostic plots for all candidate functions:
@@ -1006,6 +1069,8 @@ class SymbolFit:
            (1D only).
         3. `candidates_gof.pdf`: summary of goodness-of-fit metrics
            (Chi2/NDF, RMSE, R2, p-value) across all candidates for comparison.
+           Candidates with parameters held fixed in the re-optimization are
+           drawn as open circles, and `fallback_pysr` candidates as grey crosses.
         4. `candidates_correlation.pdf`: parameter correlation matrices for
            each candidate.
 
@@ -1065,6 +1130,11 @@ class SymbolFit:
             to the default 68% range) when plotting total uncertainty coverage
             in candidates_sampling.pdf. Enable this to visualize wider
             uncertainty bands.
+
+        exclude_fallback : bool
+            Leave out the `fallback_pysr` candidates (parameters kept at their
+            PySR values without uncertainties) from `candidates_gof.pdf`.
+            The other PDF files always show all candidates.
         """
 
         x = self.x
@@ -1154,7 +1224,11 @@ class SymbolFit:
         )
 
         plot_all_gof(
-            func_candidates=func_candidates, y_up=y_up, y_down=y_down, pdf_path=output_dir + "candidates_gof.pdf"
+            func_candidates=func_candidates,
+            y_up=y_up,
+            y_down=y_down,
+            pdf_path=output_dir + "candidates_gof.pdf",
+            exclude_fallback=exclude_fallback,
         )
 
     def print_candidate(
@@ -1174,35 +1248,8 @@ class SymbolFit:
 
         pd.set_option("display.max_colwidth", 30)
 
-        # Whether to print relevant info or full info including all intermediate results.
-        try:
-            func_candidates = self.func_candidates[
-                [
-                    "Parameterized equation, unscaled",
-                    "Parameters: (best-fit, +1, -1)",
-                    "Covariance",
-                    "Correlation",
-                    "RMSE",
-                    "R2",
-                    "NDF",
-                    "Chi2",
-                    "Chi2/NDF",
-                    "p-value",
-                ]
-            ]
-
-        except Exception:
-            # 'NDF', 'Chi2', 'Chi2/NDF' do not exist if y_up/y_down were not considered in fits.
-            func_candidates = self.func_candidates[
-                [
-                    "Parameterized equation, unscaled",
-                    "Parameters: (best-fit, +1, -1)",
-                    "Covariance",
-                    "Correlation",
-                    "RMSE",
-                    "R2",
-                ]
-            ]
+        # Print relevant info only, not the intermediate results.
+        func_candidates = self.func_candidates[compact_columns(self.func_candidates)]
 
         # A function to print a particular candidate.
         def print_cand(func_candidate):
@@ -1221,6 +1268,15 @@ class SymbolFit:
             print("\nCovariance:\n" + str(func_candidate["Covariance"]))
 
             print("\nCorrelation:\n" + str(func_candidate["Correlation"]))
+
+            if "ROF status" in func_candidate.index:
+                print(
+                    "\nROF status:\n{} ({} of {} parameters floating in the re-optimization)".format(
+                        func_candidate["ROF status"],
+                        func_candidate["Num params floating"],
+                        func_candidate["Num params"],
+                    )
+                )
 
             # Then print the substituted function.
             if len(func_candidate["Parameters: (best-fit, +1, -1)"]) > 0:
