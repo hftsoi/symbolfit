@@ -1,9 +1,8 @@
 """
 Fast tests of the parameter counting (NDF) and the re-optimization (ROF) status.
 
-PySR is not run: the candidate functions it would return are given directly, by mocking
-`parse_pysr_equ` and passing a stand-in for the PySR configuration. The parameterization,
-the LMFIT re-optimization and everything after it run as in a real fit.
+PySR is not run: the candidate functions it would return are given directly (see mock_pysr.py).
+The parameterization, the LMFIT re-optimization and everything after it run as in a real fit.
 """
 
 import os
@@ -16,6 +15,8 @@ import scipy.stats
 import symbolfit.symbolfit as sf
 from symbolfit.evaluate import add_gof
 from symbolfit.utils import get_param_names
+
+from .mock_pysr import FakePySR, mock_pysr_output
 
 # Toy dataset: y = exp(-2x) + x^2 with Gaussian noise, sigma = 0.01.
 N = 60
@@ -37,32 +38,9 @@ CANDIDATES = [
 ]
 
 
-class FakePySR:
-    """Stand-in for the PySR configuration: SymbolFit.fit() only calls set_params() and fit()."""
-
-    def __init__(self):
-        self.params = {}
-
-    def set_params(self, **kwargs):
-        self.params.update(kwargs)
-        return self
-
-    def fit(self, X, y, weights=None):
-        # SymbolFit.fit() reads the run directory that PySR creates.
-        os.makedirs(os.path.join(self.params["output_directory"], "run"), exist_ok=True)
-        return self
-
-
 def run_fit(monkeypatch, tmp_path, equations, **kwargs):
     """Run SymbolFit.fit() on the toy dataset, with PySR returning `equations`."""
-    pysr_output = pd.DataFrame(
-        {
-            "PySR equation": equations,
-            "Complexity": list(range(1, len(equations) + 1)),
-            "PySR loss": [0.0] * len(equations),
-        }
-    )
-    monkeypatch.setattr(sf, "parse_pysr_equ", lambda pysr_dir, x: pysr_output.copy())
+    mock_pysr_output(monkeypatch, equations)
     monkeypatch.chdir(tmp_path)
 
     model = sf.SymbolFit(

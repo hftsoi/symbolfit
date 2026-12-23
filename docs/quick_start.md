@@ -113,3 +113,6 @@ To fit your own data, replace the `x`, `y`, `y_up`, `y_down` with your own Pytho
 
 !!! tip
     The function space is vast. Each run with `random_seed = None` explores different regions and returns a different batch of candidates. If the first run doesn't produce a satisfactory fit, simply rerun with the same config. After several runs, if results are still unsatisfactory, try adjusting the PySR config (e.g., different operators or higher `max_complexity`) and the various fit options.
+
+!!! warning
+    Rerunning until a fit looks satisfactory is itself a choice made on the data, like choosing among the candidates of one run. It makes the in-sample p-value of the candidate you keep optimistic. To quote a goodness of fit for it, see [goodness of fit and model selection](gof.md).

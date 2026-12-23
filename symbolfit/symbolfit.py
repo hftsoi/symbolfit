@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import shutil
 import warnings
@@ -6,6 +8,7 @@ from itertools import combinations
 from lmfit import Minimizer, Parameters
 
 from .evaluate import *
+from .gof import *
 from .math_defs import *
 from .plotting import *
 from .processing import *
@@ -175,6 +178,54 @@ class SymbolFit:
 
         This is useful when you want to emphasize certain regions of the data
         (e.g., assign higher weights to a signal region) or de-emphasize others.
+
+    y_val : list | ndarray | None
+        Independent validation data, not used in the search or the fits, e.g. the
+        other half of an odd/even split of the events. Shape (num_val_examples, 1).
+        When given, every candidate is also scored on it: `RMSE (validation)` and,
+        if the fits use y uncertainties, `Chi2 (validation)`, `NDF (validation)`
+        (the number of validation points, since nothing was fitted to them) and
+        `p-value (validation)`. `Chi2 (validation)` includes the uncertainty of
+        the fitted function, from the parameter covariance matrix.
+
+        Unlike the in-sample p-value, the validation p-value is not made
+        optimistic by PySR choosing the functional form, or by you choosing among
+        the candidates, on the training data (as long as you do not choose by the
+        validation metrics themselves). See
+        [goodness of fit and model selection](gof.md).
+
+    x_val : list | ndarray | None
+        x of the validation data, in the same format as `x`.
+        If None, the validation data are at the same x as the training data.
+
+    y_up_val : list | ndarray | None
+        Upper one standard deviation of `y_val`, like `y_up`.
+        Required with `y_val` when the fits use y uncertainties.
+
+    y_down_val : list | ndarray | None
+        Lower one standard deviation of `y_val`, like `y_down`.
+        Required with `y_val` when the fits use y uncertainties.
+
+    holdout_fraction : float | None
+        If no independent validation data exist: hold out this fraction of the
+        data points, chosen at random, from the search and the fits, and score
+        the candidates on them as validation data (see `y_val`). Points at the
+        edge of the x range are never held out. Cannot be combined with `y_val`.
+        After `fit()`, `holdout_mask` marks the held-out points. The in-sample
+        metrics use the other points, while the plots show all points.
+
+        !!! warning
+            Held-out points test interpolation between neighbouring points, which
+            share the same smooth trend, so they can miss a wrong shape on scales
+            larger than the spacing between points. They also reduce the data used
+            in the fit. An independent dataset is better when one is available.
+
+    holdout_every_k : int | None
+        Like `holdout_fraction`, but hold out every k-th point (in order of x for
+        1D data, in the input order otherwise) instead of random points.
+
+    holdout_seed : int | None
+        Random seed for choosing the points with `holdout_fraction`.
     """
 
     def __init__(
@@ -198,6 +249,13 @@ class SymbolFit:
         random_seed=None,
         loss_weights=None,
         func_candidates=pd.DataFrame(),
+        y_val=None,
+        x_val=None,
+        y_up_val=None,
+        y_down_val=None,
+        holdout_fraction=None,
+        holdout_every_k=None,
+        holdout_seed=None,
     ):
         self.x = x
         self.y = y
@@ -212,6 +270,16 @@ class SymbolFit:
         self.random_seed = random_seed
         self.loss_weights = loss_weights
         self.func_candidates = func_candidates
+        self.y_val = y_val
+        self.x_val = x_val
+        self.y_up_val = y_up_val
+        self.y_down_val = y_down_val
+        self.holdout_fraction = holdout_fraction
+        self.holdout_every_k = holdout_every_k
+        self.holdout_seed = holdout_seed
+
+        # Boolean mask of the points held out of the fit (holdout_fraction / holdout_every_k), set by fit().
+        self.holdout_mask = None
 
     def fit(self):
         """
@@ -257,6 +325,10 @@ class SymbolFit:
                     "symbolfit <= 0.2.6 mishandled this shape in the re-fit (LMFIT) stage, so re-fitted "
                     "parameters and errors can differ from results made with those versions.\n"
                 )
+
+        # Validation data, not used in the search or the fits: an independent dataset,
+        # or points held out of the input data.
+        x, y, y_up, y_down, loss_weights, validation = self._split_validation(x, y, y_up, y_down, loss_weights, dim)
 
         # Rescale the input data before training to prevent overflows in the fits,
         # since say exp(x) would cause problem if x is large.
@@ -967,6 +1039,9 @@ class SymbolFit:
         # Compute goodness-of-fit scores.
         func_candidates = add_gof(func_candidates=func_candidates, x=x, y=y, y_up=y_up, y_down=y_down, dim=dim)
 
+        if validation is not None:
+            func_candidates = add_validation_gof(func_candidates, *validation, dim=dim)
+
         # Report how many candidates had parameters held fixed (or kept at PySR values),
         # since these affect the parameter uncertainties and the plotted uncertainty bands.
         print_rof_summary(func_candidates)
@@ -981,6 +1056,370 @@ class SymbolFit:
 
         # Update the full func_candidates dataframe containing all results.
         self.func_candidates = func_candidates
+
+    def _split_validation(self, x, y, y_up, y_down, loss_weights, dim):
+        """
+        Separate the validation data from the data used in the search and the fits.
+
+        Returns the training x, y, y_up, y_down, loss_weights, and the validation data
+        (x_val, y_val, y_up_val, y_down_val), or None if there are no validation data.
+        """
+
+        self.holdout_mask = None
+
+        if self.holdout_fraction is not None or self.holdout_every_k is not None:
+            if self.y_val is not None:
+                raise ValueError(
+                    "Use either independent validation data (y_val) or held-out points "
+                    "(holdout_fraction / holdout_every_k), not both."
+                )
+
+            if self.holdout_fraction is not None and self.holdout_every_k is not None:
+                raise ValueError("Set only one of holdout_fraction and holdout_every_k.")
+
+            holdout = select_holdout(
+                x,
+                holdout_fraction=self.holdout_fraction,
+                holdout_every_k=self.holdout_every_k,
+                holdout_seed=self.holdout_seed,
+            )
+            self.holdout_mask = holdout
+
+            validation = (
+                x[holdout],
+                y[holdout],
+                None if y_up is None else y_up[holdout],
+                None if y_down is None else y_down[holdout],
+            )
+
+            x, y = x[~holdout], y[~holdout]
+            if y_up is not None:
+                y_up, y_down = y_up[~holdout], y_down[~holdout]
+            if loss_weights is not None:
+                loss_weights = loss_weights[~holdout]
+
+            print(
+                f"Note: {holdout.sum()} of {holdout.size} data points are held out of the search and the fits, "
+                "and used as validation data.\n"
+            )
+
+            return x, y, y_up, y_down, loss_weights, validation
+
+        if self.y_val is None:
+            return x, y, y_up, y_down, loss_weights, None
+
+        x_val = self.x if self.x_val is None else self.x_val
+
+        if y_up is None:
+            # The fits do not use y uncertainties: only the RMSE is computed on the validation data.
+            x_val, y_val, y_up_val, y_down_val, _, dim_val = dataset_formatting(
+                x=x_val, y=self.y_val, y_up=1, y_down=1, fit_y_unc=False
+            )
+
+        else:
+            if self.y_up_val is None or self.y_down_val is None:
+                raise ValueError("y_up_val and y_down_val are required with y_val when the fits use y uncertainties.")
+
+            x_val, y_val, y_up_val, y_down_val, val_unc, dim_val = dataset_formatting(
+                x=x_val, y=self.y_val, y_up=self.y_up_val, y_down=self.y_down_val, fit_y_unc=True
+            )
+
+            if not val_unc:
+                raise ValueError("y_up_val and y_down_val must not both be zero for any validation point.")
+
+        if dim_val != dim:
+            raise ValueError(f"x_val has dimension {dim_val}, but x has dimension {dim}.")
+
+        return x, y, y_up, y_down, loss_weights, (x_val, y_val, y_up_val, y_down_val)
+
+    def _training_data(self):
+        """
+        The data used in the search and the fits (without held-out points):
+        x, y, y_up, y_down, loss_weights and the dimension of x.
+        """
+
+        x, y, y_up, y_down, _, dim = dataset_formatting(
+            x=self.x, y=self.y, y_up=self.y_up, y_down=self.y_down, fit_y_unc=self.fit_y_unc
+        )
+        loss_weights = None if self.loss_weights is None else np.reshape(np.array(self.loss_weights), (-1, 1))
+
+        if self.holdout_mask is not None:
+            keep = ~self.holdout_mask
+            x, y = x[keep], y[keep]
+            if y_up is not None:
+                y_up, y_down = y_up[keep], y_down[keep]
+            if loss_weights is not None:
+                loss_weights = loss_weights[keep]
+
+        return x, y, y_up, y_down, loss_weights, dim
+
+    def rank_candidates(
+        self,
+        by,
+        ascending=None,
+        exclude_fallback=True,
+    ):
+        """
+        Returns the candidates sorted by a metric, best first. The candidates keep
+        their numbers, and `func_candidates` itself is not reordered.
+
+        Parameters
+        ----------
+        by : str
+            Column to rank by, e.g. `'p-value (validation)'`, `'Chi2 (validation)'`,
+            `'AICc'`, `'BIC'` or `'Chi2/NDF'`. p-values and R2 are ranked from high
+            to low, all other metrics from low to high.
+
+            !!! warning
+                Choosing a candidate by an in-sample metric (`'Chi2/NDF'`,
+                `'p-value'`) and then quoting the same metric for it as evidence
+                of a good fit is optimistic, since the choice was made on the same
+                data. Rank by validation metrics, or calibrate the in-sample
+                p-value with `toys_full_pipeline()`. See
+                [goodness of fit and model selection](gof.md).
+
+        ascending : bool | None
+            Sort order, to override the default for `by`.
+
+        exclude_fallback : bool
+            Leave out the candidates whose re-optimization failed (`ROF status`
+            is `fallback_pysr`).
+
+        Returns
+        -------
+        pd.DataFrame
+            The compact results (as in `candidates_compact.csv`) plus the `by`
+            column, sorted. Candidates without a value of `by` come last.
+        """
+
+        ranked = rank_func_candidates(
+            self.func_candidates, by=by, ascending=ascending, exclude_fallback=exclude_fallback
+        )
+
+        columns = compact_columns(ranked)
+        if by not in columns:
+            columns.append(by)
+
+        return ranked[columns]
+
+    def toys_fixed_structure(
+        self,
+        candidates=None,
+        n_toys=1000,
+        seed=None,
+    ):
+        """
+        Toy-based p-values with each candidate's functional form held fixed.
+
+        For each candidate, pseudo-datasets are generated from its best-fit function
+        with the y uncertainties, all its parameters are refitted with LMFIT, and the
+        p-value is the fraction of toys with a Chi2 at least as large as on the data.
+        Toy fits start from the best-fit values with all parameters floating; if
+        such a fit fails, the parameters that were held fixed on the data are held
+        fixed.
+
+        This captures what the asymptotic chi2 distribution misses for a fixed
+        functional form: few data points, parameters entering non-linearly. It does
+        **not** capture the effect of PySR choosing the form, or of you choosing
+        the candidate, on the same data, so like the in-sample p-value it is
+        optimistic for a chosen candidate. Use validation data or
+        `toys_full_pipeline()` for that.
+
+        Asymmetric y uncertainties are approximated: pseudo-data below the function
+        fluctuate with `y_up` and above it with `y_down`, matching the Chi2 used in
+        the fits.
+
+        Parameters
+        ----------
+        candidates : int | list | None
+            Candidate number(s), or None for all candidates.
+
+        n_toys : int
+            Number of pseudo-datasets per candidate. The p-value has a statistical
+            uncertainty of sqrt(p (1 - p) / n_toys).
+
+        seed : int | None
+            Random seed for reproducible toys. The toys of a candidate depend only
+            on `seed` and the candidate number.
+
+        Returns
+        -------
+        pd.DataFrame
+            One row per candidate, with `Chi2` (on the data),
+            `p-value (fixed-structure toys)`, `p-value error (fixed-structure toys)`,
+            `Num toys`, `Num toys failed` and `Chi2 toys` (the toy Chi2 values).
+            The p-values and their errors are also added as columns of
+            `func_candidates`, so they are saved by `save_to_csv()`.
+        """
+
+        x, y, y_up, y_down, _, dim = self._training_data()
+
+        if y_up is None:
+            raise ValueError("Toys need y uncertainties (y_up and y_down, with fit_y_unc = True).")
+
+        if candidates is None:
+            candidates = list(self.func_candidates.index)
+
+        elif np.isscalar(candidates):
+            candidates = [candidates]
+
+        results = {}
+        for i in candidates:
+            print(f"Fixed-structure toys for candidate #{i}...")
+            rng = np.random.default_rng(None if seed is None else [seed, int(i)])
+            results[i] = fixed_structure_toys(self.func_candidates.loc[i], x, y, y_up, y_down, dim, n_toys, rng)
+
+        summary = pd.DataFrame.from_dict(results, orient="index")
+
+        for column in ["p-value (fixed-structure toys)", "p-value error (fixed-structure toys)"]:
+            if column not in self.func_candidates.columns:
+                self.func_candidates[column] = np.nan
+
+            self.func_candidates.loc[summary.index, column] = summary[column].astype(float)
+
+        return summary
+
+    def toys_full_pipeline(
+        self,
+        selection,
+        n_toys=20,
+        seed=None,
+        first_toy=0,
+        verbose=False,
+    ):
+        """
+        Toy-based p-value of a chosen candidate that accounts for the search and the
+        choice of candidate.
+
+        The candidate that `selection` chooses on the data defines the pseudo-data:
+        they are generated from its best-fit function with the y uncertainties. On
+        each pseudo-dataset the full pipeline is rerun with the same settings (PySR
+        search, re-optimization, goodness of fit), and `selection` chooses a
+        candidate again. The p-value is the fraction of toys whose chosen candidate
+        has an in-sample p-value at most the one chosen on the data.
+
+        This captures the effect of choosing the functional form on the same data,
+        provided the choice is made by `selection` alone: choices made by looking at
+        the plots, or by rerunning with new seeds until a fit looks good, cannot be
+        replayed in toys.
+
+        Each toy is a full PySR search, so this takes about as long as `n_toys`
+        calls of `fit()`. Toys are reproducible from `seed` and the toy number, so
+        they can be run in batches in separate jobs (`first_toy`, with the same
+        `seed`) and combined: the p-value of all toys together is the fraction with
+        `p-value` <= `p-value (data)` in the combined `Toys` tables.
+
+        Parameters
+        ----------
+        selection : str | callable
+            The rule that chooses one candidate: a column, whose best value wins
+            (e.g. `'Chi2/NDF'` for the lowest Chi2/NDF, `'p-value'`, `'AICc'`,
+            `'BIC'`; see `rank_candidates()`), or a function taking
+            `func_candidates` and returning a candidate number. `fallback_pysr`
+            candidates are never chosen by a column.
+
+        n_toys : int
+            Number of pseudo-datasets in this batch.
+
+        seed : int | None
+            Random seed for reproducible pseudo-data. If `random_seed` was set, toy
+            `i` also runs PySR with `random_seed + 1 + i`.
+
+        first_toy : int
+            Number of the first toy in this batch.
+
+        verbose : bool
+            Print the output of the fits on the pseudo-data.
+
+        Returns
+        -------
+        dict
+            `Selected candidate` (number of the candidate chosen on the data),
+            `p-value (data)` (its in-sample p-value),
+            `p-value (full-pipeline toys)`, `p-value error (full-pipeline toys)`,
+            `Num toys`, `Num toys failed`, and `Toys`: a pd.DataFrame with one row
+            per toy (the chosen candidate's number, equation, `Num params`, `Chi2`,
+            `NDF` and `p-value`).
+        """
+
+        if "p-value" not in self.func_candidates.columns:
+            raise ValueError("Toys need y uncertainties (y_up and y_down, with fit_y_unc = True).")
+
+        x, y, y_up, y_down, loss_weights, dim = self._training_data()
+
+        selected = select_candidate(self.func_candidates, selection)
+        if selected is None:
+            raise ValueError(f"The selection '{selection}' does not choose any candidate on the data.")
+
+        candidate = self.func_candidates.loc[selected]
+        equation = candidate["Parameterized equation, unscaled"]
+        best = {name: float(candidate["Parameters: (best-fit, +1, -1)"][name][0]) for name in get_param_names(equation)}
+        y_true = make_function(equation, dim)(best, x)
+        p_data = candidate["p-value"]
+
+        rows = []
+        for i in range(first_toy, first_toy + n_toys):
+            print(f"Full-pipeline toy {i + 1 - first_toy}/{n_toys}...")
+            rng = np.random.default_rng(None if seed is None else [seed, i])
+
+            toy = SymbolFit(
+                x=x,
+                y=generate_toy(y_true, y_up, y_down, rng),
+                y_up=y_up,
+                y_down=y_down,
+                pysr_config=self.pysr_config,
+                max_complexity=self.max_complexity,
+                input_rescale=self.input_rescale,
+                scale_y_by=self.scale_y_by,
+                max_stderr=self.max_stderr,
+                fit_y_unc=self.fit_y_unc,
+                random_seed=None if self.random_seed is None else self.random_seed + 1 + i,
+                loss_weights=loss_weights,
+            )
+
+            row = {"Toy": i}
+            try:
+                with contextlib.nullcontext() if verbose else contextlib.redirect_stdout(io.StringIO()):
+                    toy.fit()
+
+                chosen = select_candidate(toy.func_candidates, selection)
+
+            except Exception as error:
+                print(f"Note: toy {i} failed ({type(error).__name__}: {error}).")
+                chosen = None
+
+            if chosen is not None:
+                c = toy.func_candidates.loc[chosen]
+                row.update(
+                    {
+                        "Candidate": chosen,
+                        "Parameterized equation, unscaled": c["Parameterized equation, unscaled"],
+                        "Num params": c["Num params"],
+                        "Chi2": c["Chi2"],
+                        "NDF": c["NDF"],
+                        "p-value": c["p-value"],
+                    }
+                )
+
+            rows.append(row)
+
+        toys = pd.DataFrame(rows).set_index("Toy")
+        if "p-value" not in toys.columns:
+            toys["p-value"] = np.nan
+
+        ok = toys["p-value"].notna()
+        n_ok = int(ok.sum())
+        p = float(np.mean(toys.loc[ok, "p-value"] <= p_data)) if n_ok > 0 else np.nan
+
+        return {
+            "Selected candidate": selected,
+            "p-value (data)": p_data,
+            "p-value (full-pipeline toys)": p,
+            "p-value error (full-pipeline toys)": np.sqrt(p * (1 - p) / n_ok) if n_ok > 0 else np.nan,
+            "Num toys": n_ok,
+            "Num toys failed": n_toys - n_ok,
+            "Toys": toys,
+        }
 
     def save_to_csv(
         self,
@@ -1071,6 +1510,8 @@ class SymbolFit:
            (Chi2/NDF, RMSE, R2, p-value) across all candidates for comparison.
            Candidates with parameters held fixed in the re-optimization are
            drawn as open circles, and `fallback_pysr` candidates as grey crosses.
+           With validation data, the same metrics on the validation data are
+           added (and shown in the titles of the candidate plots).
         4. `candidates_correlation.pdf`: parameter correlation matrices for
            each candidate.
 
