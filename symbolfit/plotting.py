@@ -1983,8 +1983,10 @@ def plot_all_gof(func_candidates, y_up, y_down, pdf_path, exclude_fallback=False
         gof.append("Chi2/NDF")
         gof.append("p-value")
 
-    # Goodness of fit on the validation data, if any.
-    gof += [g for g in ["RMSE (validation)", "Chi2/NDF (validation)", "p-value (validation)"] if g in func_candidates]
+    # Goodness of fit on the validation data, if any candidate has it.
+    for g in ["RMSE (validation)", "Chi2/NDF (validation)", "p-value (validation)"]:
+        if g in func_candidates and func_candidates[g].notna().any():
+            gof.append(g)
 
     with PdfPages(pdf_path) as pdf:
         for i in range(len(gof)):

@@ -40,7 +40,8 @@ def make_function(func_str, dim):
     def f(param_values, x):
         namespace = {"_params": param_values}
         for i in range(dim):
-            namespace[f"x{i}"] = np.reshape(x[:, i], (-1, 1))
+            # In double precision: with float32 x, the derivatives in function_jacobian are mostly rounding noise.
+            namespace[f"x{i}"] = np.reshape(x[:, i], (-1, 1)).astype(float)
 
         # Constant functions return a number: broadcast to one value per point.
         return np.broadcast_to(eval(code, globals(), namespace), (x.shape[0], 1)).astype(float)
@@ -101,36 +102,56 @@ def chi2_with_prediction_unc(residual, sigma, jacobian, cov):
     function itself: chi2 = r^T (D + J C J^T)^-1 r, with D = diag(sigma^2), J the jacobian
     of the function and C the covariance of its parameters. Without the J C J^T term,
     chi2 is on average N + (number of floating parameters) rather than N.
-    Computed with the Woodbury identity, so no N x N matrix is inverted.
+    Computed from a singular value decomposition of J C J^T, so no N x N matrix is inverted.
 
     Returns
     -------
     chi2 (float):
-        Chi2 including the uncertainty of the fitted function.
+        Chi2 including the uncertainty of the fitted function. NaN if that uncertainty is more
+        than 1e10 sigma at some point: the function is useless there, and rounding would dominate.
 
     chi2_data (float):
         Chi2 with the data uncertainties only, r^T D^-1 r.
     """
 
-    residual = residual.flatten()
-    sigma = sigma.flatten()
+    r = residual.flatten() / sigma.flatten()
+    chi2_data = r @ r
 
-    weighted_residual = residual / sigma**2
-    chi2_data = residual @ weighted_residual
-
-    # C = L L^T, so J C J^T = B B^T with B = J L (negative eigenvalues from rounding are dropped).
-    eigenvalues, eigenvectors = np.linalg.eigh(cov)
-    keep = eigenvalues > 0
-    b = jacobian @ (eigenvectors[:, keep] * np.sqrt(eigenvalues[keep]))
-
-    if b.shape[1] == 0:
+    if len(cov) == 0:
         return chi2_data, chi2_data
 
-    bw = b.T @ weighted_residual
-    m = np.eye(b.shape[1]) + b.T @ (b / sigma[:, None] ** 2)
-    chi2 = chi2_data - bw @ np.linalg.solve(m, bw)
+    # J C J^T = B B^T, in units of sigma. The parameters are in units of their errors, because these can differ
+    # by many orders of magnitude (e.g. for x in GeV). Negative eigenvalues from rounding are set to zero.
+    errors = np.sqrt(np.diag(cov))
+    eigenvalues, eigenvectors = np.linalg.eigh(cov / np.outer(errors, errors))
+    b = (jacobian * errors / sigma.reshape(-1, 1)) @ (eigenvectors * np.sqrt(np.clip(eigenvalues, 0, None)))
+
+    if not np.abs(b).max() < 1e10:  # also true for NaN
+        return np.nan, chi2_data
+
+    # With B = U S V^T, chi2 = r^T (1 + B B^T)^-1 r is this sum of squares, which cannot become negative.
+    u, s, _ = np.linalg.svd(b, full_matrices=False)
+    projection = u.T @ r
+    chi2 = np.sum((r - u @ projection) ** 2) + np.sum(projection**2 / (1 + s**2))
 
     return chi2, chi2_data
+
+
+def check_validation_data(x_val, y_val, y_up_val, y_down_val):
+    """
+    Validation data (an independent dataset or held-out points) as arrays of floats. Called before
+    the search, which can take hours: raises ValueError if a value is missing, NaN or infinite.
+    """
+
+    checked = []
+    for name, values in [("x", x_val), ("y", y_val), ("y_up", y_up_val), ("y_down", y_down_val)]:
+        values = None if values is None else np.asarray(values, dtype=float)
+        if values is not None and not np.isfinite(values).all():
+            raise ValueError(f"The validation data (or held-out points) have missing or infinite values in {name}.")
+
+        checked.append(values)
+
+    return tuple(checked)
 
 
 def add_validation_gof(func_candidates, x_val, y_val, y_up_val, y_down_val, dim):
@@ -164,6 +185,7 @@ def add_validation_gof(func_candidates, x_val, y_val, y_up_val, y_down_val, dim)
             p-value (validation),
             Chi2 (validation, data unc. only): without the uncertainty of the fitted function,
                 which makes it on average N_val + (number of floating parameters).
+        They are NaN for a candidate that cannot be evaluated at some validation points.
     """
 
     columns = {
@@ -174,6 +196,7 @@ def add_validation_gof(func_candidates, x_val, y_val, y_up_val, y_down_val, dim)
         "p-value (validation)": [],
         "Chi2 (validation, data unc. only)": [],
     }
+    not_scored = []
 
     for i in range(len(func_candidates)):
         func_candidate = func_candidates.iloc[i]
@@ -183,22 +206,37 @@ def add_validation_gof(func_candidates, x_val, y_val, y_up_val, y_down_val, dim)
         names = get_param_names(func_candidate["Parameterized equation, unscaled"])
         values = {name: float(params[name][0]) for name in names}
 
-        y_pred = f(values, x_val)
-        residual = y_pred - y_val
+        rmse = chi2 = chi2_data = np.nan
 
-        columns["RMSE (validation)"].append(round_a_number(np.sqrt(np.mean(residual**2)), 4))
+        # The search is already done here, so a candidate that cannot be scored must not stop the fit.
+        try:
+            residual = f(values, x_val) - y_val
+            rmse = np.sqrt(np.mean(residual**2))
+
+            if y_up_val is not None and y_down_val is not None:
+                # Only parameters with an uncertainty contribute to the uncertainty of the function.
+                floating = [name for name in names if params[name][1] != 0]
+                cov = param_covariance(func_candidate, floating)
+                jacobian = function_jacobian(f, values, floating, x_val)
+
+                chi2, chi2_data = chi2_with_prediction_unc(
+                    residual, residual_sigma(residual, y_up_val, y_down_val), jacobian, cov
+                )
+
+        except Exception:
+            pass
+
+        if not np.isfinite(rmse):
+            rmse = np.nan
+
+        columns["RMSE (validation)"].append(round_a_number(rmse, 4))
 
         if y_up_val is None or y_down_val is None:
             continue
 
-        # Only parameters with an uncertainty contribute to the uncertainty of the function.
-        floating = [name for name in names if params[name][1] != 0]
-        cov = param_covariance(func_candidate, floating)
-        jacobian = function_jacobian(f, values, floating, x_val)
+        if np.isnan(chi2):
+            not_scored.append(f"#{func_candidates.index[i]}")
 
-        chi2, chi2_data = chi2_with_prediction_unc(
-            residual, residual_sigma(residual, y_up_val, y_down_val), jacobian, cov
-        )
         ndf = y_val.size
 
         columns["NDF (validation)"].append(ndf)
@@ -210,6 +248,12 @@ def add_validation_gof(func_candidates, x_val, y_val, y_up_val, y_down_val, dim)
     for name, values in columns.items():
         if len(values) == len(func_candidates):
             func_candidates[name] = values
+
+    if len(not_scored) > 0:
+        print(
+            f"Note: no Chi2 (validation) for candidates {', '.join(not_scored)}: the function or its uncertainty "
+            "blows up at some validation points."
+        )
 
     return func_candidates
 
@@ -370,79 +414,91 @@ def generate_toy(y_pred, y_up, y_down, rng):
     return y_pred + np.where(z > 0, z * sigma_up, z * sigma_down)
 
 
-def refit_chi2(f, names, start, fixed, x, y, y_up, y_down):
+def refit_chi2(f, names, start, x, y, y_up, y_down, loss_weights=None):
     """
-    Minimum Chi2 of a fixed functional form fitted to (x, y) with LMFIT, starting from `start`.
-    All parameters float; if that fit fails, the parameters in `fixed` are held fixed.
-    Returns NaN if the fits fail.
+    Chi2 of a fixed functional form after fitting all its parameters to (x, y) with LMFIT, starting
+    from `start`. As in SymbolFit.fit(), the fit minimizes the weighted loss if there are loss_weights,
+    and Chi2 otherwise. Returns NaN if the function cannot be evaluated at `start`.
     """
+
+    # Fit the ratios to the starting values, because the parameters can differ by many orders of magnitude.
+    scale = {name: start[name] if start[name] != 0 else 1.0 for name in names}
+    best = {"loss": np.inf, "chi2": np.nan}
 
     def residual(params):
-        values = {name: params[name].value for name in names}
-        res = f(values, x) - y
-        return (res / residual_sigma(res, y_up, y_down)).flatten()
+        res = f({name: params[name].value * scale[name] for name in names}, x) - y
+        pull = (res / residual_sigma(res, y_up, y_down)).flatten()
+        weighted = pull if loss_weights is None else (res * np.sqrt(loss_weights)).flatten()
 
-    if len(names) == 0:
-        return float(np.sum(residual(Parameters()) ** 2))
+        # Keep the best point met, since LMFIT returns the last one if it reaches its evaluation limit.
+        loss = np.sum(weighted**2)
+        if loss < best["loss"]:
+            best.update(loss=loss, chi2=float(np.sum(pull**2)))
 
-    attempts = [[]] + ([list(fixed)] if len(fixed) > 0 else [])
+        return weighted
 
-    for hold_fixed in attempts:
-        params = Parameters()
-        for name in names:
-            params.add(name, value=start[name], vary=name not in hold_fixed)
+    params = Parameters()
+    for name in names:
+        params.add(name, value=start[name] / scale[name])
 
-        try:
-            result = Minimizer(residual, params).minimize()
-            chi2 = float(np.sum(result.residual**2))
+    try:
+        if len(names) == 0:
+            residual(params)
 
-        except Exception:
-            continue
+        else:
+            # 'propagate': a step to a point where the function is undefined is rejected, and the fit goes on.
+            Minimizer(residual, params, nan_policy="propagate").minimize()
 
-        if np.isfinite(chi2):
-            return chi2
+    except Exception:
+        pass
 
-    return np.nan
+    return best["chi2"]
 
 
-def fixed_structure_toys(func_candidate, x, y, y_up, y_down, dim, n_toys, rng):
+def fixed_structure_toys(func_candidate, x, y, y_up, y_down, dim, n_toys, rng, loss_weights=None):
     """
     Toy-based p-value of a candidate with its functional form held fixed: generate pseudo-data
-    from the best-fit function with the data uncertainties, refit all its parameters, and count
-    how often the toy Chi2 is at least the observed one. This captures non-asymptotic and
-    non-linear effects, but not the effect of having chosen the functional form on these data.
+    from the best-fit function with the data uncertainties, refit all its parameters on the data
+    and on the pseudo-data in the same way, and count how often the toy Chi2 is at least the one
+    on the data. This captures non-asymptotic and non-linear effects, but not the effect of having
+    chosen the functional form on these data.
 
     Returns
     -------
     result (dict):
-        'Chi2' (observed), 'p-value (fixed-structure toys)', 'p-value error (fixed-structure toys)',
-        'Num toys', 'Num toys failed', and 'Chi2 toys' (array).
+        'Chi2' (of the candidate), 'Chi2 (refitted)' (on the data with all parameters refitted, compared
+        with the toys), 'p-value (fixed-structure toys)', 'p-value error (fixed-structure toys)',
+        'Num toys', 'Num toys failed', and 'Chi2 toys' (array). The p-value is NaN if the function has
+        at least as many parameters as there are data points, like the in-sample one.
     """
 
     eq = func_candidate["Parameterized equation, unscaled"]
     names = get_param_names(eq)
     params = func_candidate["Parameters: (best-fit, +1, -1)"]
     best = {name: float(params[name][0]) for name in names}
-    fixed = func_candidate.get("Fixed params", [])
 
     f = make_function(eq, dim)
     y_pred = f(best, x)
     res = y_pred - y
-    chi2_obs = float(np.sum((res / residual_sigma(res, y_up, y_down)) ** 2))
+    chi2 = float(np.sum((res / residual_sigma(res, y_up, y_down)) ** 2))
+
+    # With parameters held fixed in the re-optimization, the candidate is not at the minimum of its form.
+    chi2_refitted = refit_chi2(f, names, best, x, y, y_up, y_down, loss_weights)
 
     chi2_toys = np.array(
         [
-            refit_chi2(f, names, best, fixed, x, generate_toy(y_pred, y_up, y_down, rng), y_up, y_down)
+            refit_chi2(f, names, best, x, generate_toy(y_pred, y_up, y_down, rng), y_up, y_down, loss_weights)
             for _ in range(n_toys)
         ]
     )
 
     ok = np.isfinite(chi2_toys)
     n_ok = int(ok.sum())
-    p = float(np.mean(chi2_toys[ok] >= chi2_obs)) if n_ok > 0 else np.nan
+    p = float(np.mean(chi2_toys[ok] >= chi2_refitted)) if n_ok > 0 and y.size > len(names) else np.nan
 
     return {
-        "Chi2": chi2_obs,
+        "Chi2": chi2,
+        "Chi2 (refitted)": chi2_refitted,
         "p-value (fixed-structure toys)": p,
         "p-value error (fixed-structure toys)": np.sqrt(p * (1 - p) / n_ok) if n_ok > 0 else np.nan,
         "Num toys": n_ok,

@@ -1,5 +1,6 @@
-import contextlib
-import io
+# Private names, so that `from symbolfit.symbolfit import *` does not replace a user's own `io` (e.g. from scipy).
+import contextlib as _contextlib
+import io as _io
 import os
 import shutil
 import warnings
@@ -188,6 +189,10 @@ class SymbolFit:
         `p-value (validation)`. `Chi2 (validation)` includes the uncertainty of
         the fitted function, from the parameter covariance matrix.
 
+        `y_val` needs the same normalization as `y`: for an unequal split of the
+        events, multiply `y_val`, `y_up_val` and `y_down_val` by
+        (events in `y`) / (events in `y_val`).
+
         Unlike the in-sample p-value, the validation p-value is not made
         optimistic by PySR choosing the functional form, or by you choosing among
         the candidates, on the training data (as long as you do not choose by the
@@ -227,6 +232,10 @@ class SymbolFit:
     holdout_seed : int | None
         Random seed for choosing the points with `holdout_fraction`.
     """
+
+    # Defaults for models saved with pickle by symbolfit <= 0.3.0, which do not have these attributes.
+    y_val = x_val = y_up_val = y_down_val = None
+    holdout_fraction = holdout_every_k = holdout_seed = holdout_mask = None
 
     def __init__(
         self,
@@ -329,6 +338,9 @@ class SymbolFit:
         # Validation data, not used in the search or the fits: an independent dataset,
         # or points held out of the input data.
         x, y, y_up, y_down, loss_weights, validation = self._split_validation(x, y, y_up, y_down, loss_weights, dim)
+
+        if validation is not None:
+            validation = check_validation_data(*validation)
 
         # Rescale the input data before training to prevent overflows in the fits,
         # since say exp(x) would cause problem if x is large.
@@ -1214,12 +1226,14 @@ class SymbolFit:
         For each candidate, pseudo-datasets are generated from its best-fit function
         with the y uncertainties, all its parameters are refitted with LMFIT, and the
         p-value is the fraction of toys with a Chi2 at least as large as on the data.
-        Toy fits start from the best-fit values with all parameters floating; if
-        such a fit fails, the parameters that were held fixed on the data are held
-        fixed.
+        The data are refitted in the same way as the toys: starting from the best-fit
+        values, with all parameters floating (and with `loss_weights`, if given). So
+        for a candidate with parameters held fixed, this is the p-value of its
+        functional form, not of the reported parameter values: compare
+        `Chi2 (refitted)` with `Chi2`.
 
         This captures what the asymptotic chi2 distribution misses for a fixed
-        functional form: few data points, parameters entering non-linearly. It does
+        functional form, e.g. parameters entering non-linearly. It does
         **not** capture the effect of PySR choosing the form, or of you choosing
         the candidate, on the same data, so like the in-sample p-value it is
         optimistic for a chosen candidate. Use validation data or
@@ -1245,14 +1259,15 @@ class SymbolFit:
         Returns
         -------
         pd.DataFrame
-            One row per candidate, with `Chi2` (on the data),
+            One row per candidate, with `Chi2` (on the data), `Chi2 (refitted)` (on
+            the data with all parameters refitted, compared with the toys),
             `p-value (fixed-structure toys)`, `p-value error (fixed-structure toys)`,
             `Num toys`, `Num toys failed` and `Chi2 toys` (the toy Chi2 values).
             The p-values and their errors are also added as columns of
             `func_candidates`, so they are saved by `save_to_csv()`.
         """
 
-        x, y, y_up, y_down, _, dim = self._training_data()
+        x, y, y_up, y_down, loss_weights, dim = self._training_data()
 
         if y_up is None:
             raise ValueError("Toys need y uncertainties (y_up and y_down, with fit_y_unc = True).")
@@ -1267,7 +1282,9 @@ class SymbolFit:
         for i in candidates:
             print(f"Fixed-structure toys for candidate #{i}...")
             rng = np.random.default_rng(None if seed is None else [seed, int(i)])
-            results[i] = fixed_structure_toys(self.func_candidates.loc[i], x, y, y_up, y_down, dim, n_toys, rng)
+            results[i] = fixed_structure_toys(
+                self.func_candidates.loc[i], x, y, y_up, y_down, dim, n_toys, rng, loss_weights
+            )
 
         summary = pd.DataFrame.from_dict(results, orient="index")
 
@@ -1288,8 +1305,8 @@ class SymbolFit:
         verbose=False,
     ):
         """
-        Toy-based p-value of a chosen candidate that accounts for the search and the
-        choice of candidate.
+        Toy-based p-value of a chosen candidate that accounts for most of the effect of
+        the search and the choice of candidate.
 
         The candidate that `selection` chooses on the data defines the pseudo-data:
         they are generated from its best-fit function with the y uncertainties. On
@@ -1303,11 +1320,19 @@ class SymbolFit:
         the plots, or by rerunning with new seeds until a fit looks good, cannot be
         replayed in toys.
 
+        !!! warning
+            This reduces the optimism of the in-sample p-value but does not remove it,
+            because the pseudo-data come from the chosen function, which already
+            follows some of the noise in the data. It helps little if that function
+            has more parameters than needed. Independent validation data are better.
+
         Each toy is a full PySR search, so this takes about as long as `n_toys`
         calls of `fit()`. Toys are reproducible from `seed` and the toy number, so
-        they can be run in batches in separate jobs (`first_toy`, with the same
-        `seed`) and combined: the p-value of all toys together is the fraction with
-        `p-value` <= `p-value (data)` in the combined `Toys` tables.
+        they can be run in batches in separate jobs (`first_toy`, with the same `seed`
+        and `random_seed`) and combined: the p-value of all toys together is the
+        fraction with `p-value` <= `p-value (data)` among the rows of the combined
+        `Toys` tables that have a `p-value`. Run every job in its own folder: `fit()`
+        deletes and reuses `./outputs_tmp`, so jobs in one folder mix up their searches.
 
         Parameters
         ----------
@@ -1316,7 +1341,8 @@ class SymbolFit:
             (e.g. `'Chi2/NDF'` for the lowest Chi2/NDF, `'p-value'`, `'AICc'`,
             `'BIC'`; see `rank_candidates()`), or a function taking
             `func_candidates` and returning a candidate number. `fallback_pysr`
-            candidates are never chosen by a column.
+            candidates are never chosen by a column. The rule cannot use validation
+            columns, since toys have no validation data.
 
         n_toys : int
             Number of pseudo-datasets in this batch.
@@ -1347,7 +1373,12 @@ class SymbolFit:
 
         x, y, y_up, y_down, loss_weights, dim = self._training_data()
 
-        selected = select_candidate(self.func_candidates, selection)
+        # Refuse a rule that cannot work on the toys now, rather than after all their searches.
+        not_in_toys = [c for c in self.func_candidates.columns if "(validation" in c or c.endswith("toys)")]
+        if isinstance(selection, str) and selection in not_in_toys:
+            raise ValueError(f"'{selection}' is not computed for the toys, so it cannot be the selection rule.")
+
+        selected = select_candidate(self.func_candidates.drop(columns=not_in_toys), selection)
         if selected is None:
             raise ValueError(f"The selection '{selection}' does not choose any candidate on the data.")
 
@@ -1356,6 +1387,8 @@ class SymbolFit:
         best = {name: float(candidate["Parameters: (best-fit, +1, -1)"][name][0]) for name in get_param_names(equation)}
         y_true = make_function(equation, dim)(best, x)
         p_data = candidate["p-value"]
+        if not np.isfinite(p_data):
+            raise ValueError(f"Candidate #{selected}, chosen by the selection, has no p-value to calibrate (NDF <= 0).")
 
         rows = []
         for i in range(first_toy, first_toy + n_toys):
@@ -1379,17 +1412,17 @@ class SymbolFit:
 
             row = {"Toy": i}
             try:
-                with contextlib.nullcontext() if verbose else contextlib.redirect_stdout(io.StringIO()):
+                with _contextlib.nullcontext() if verbose else _contextlib.redirect_stdout(_io.StringIO()):
                     toy.fit()
 
                 chosen = select_candidate(toy.func_candidates, selection)
+                c = None if chosen is None else toy.func_candidates.loc[chosen]
 
             except Exception as error:
                 print(f"Note: toy {i} failed ({type(error).__name__}: {error}).")
-                chosen = None
+                c = None
 
-            if chosen is not None:
-                c = toy.func_candidates.loc[chosen]
+            if c is not None:
                 row.update(
                     {
                         "Candidate": chosen,

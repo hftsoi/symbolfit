@@ -150,7 +150,7 @@ To fit your own data, replace the `x`, `y`, `y_up`, `y_down` with your own Pytho
 
 ## Goodness of Fit After Choosing a Candidate
 
-The reported p-value assumes the functional form was fixed in advance. Since PySR chooses the form on the same data, and you then choose among the candidates (possibly over several runs), **the in-sample p-value of the candidate you choose is optimistic**. To get an honest goodness of fit, score the candidates on independent validation data (`y_val`) or held-out points (`holdout_every_k`), or calibrate the p-value with toys (`toys_full_pipeline()`). This matters especially before using a function to interpolate into a blinded region. See [goodness of fit and model selection](https://hftsoi.github.io/symbolfit/gof/).
+The reported p-value assumes the functional form was fixed in advance. Since PySR chooses the form on the same data, and you then choose among the candidates (possibly over several runs), **the in-sample p-value of the candidate you choose is optimistic**. To get an honest goodness of fit, score the candidates on independent validation data (`y_val`) or held-out points (`holdout_every_k`). If you cannot, toys of the full search (`toys_full_pipeline()`) reduce this bias, but do not remove it. This matters especially before using a function to interpolate into a blinded region. See [goodness of fit and model selection](https://hftsoi.github.io/symbolfit/gof/).
 
 ## Documentation
 Full documentation with tutorials, demo fits, and API reference is available [here](https://hftsoi.github.io/symbolfit). Introductory slides can also be found [here](https://github.com/hftsoi/symbolfit/blob/main/symbolfit.pdf).

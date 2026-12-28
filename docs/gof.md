@@ -26,11 +26,11 @@ In practice, the in-sample p-value of the chosen candidate is therefore **not ev
 |------|------------------|------|
 | [Independent validation data](#independent-validation-data) | Search, choice of candidate, overfitting | Needs a second, independent dataset |
 | [Held-out points](#held-out-points) | Same, for interpolation between neighbouring points | Fewer points in the fit |
-| [Toys with the form fixed](#toys-with-the-functional-form-fixed) | Few data points, non-linear parameters; **not** the choice of form | Seconds to minutes |
-| [Toys of the full pipeline](#toys-of-the-full-pipeline) | Search and choice of candidate, if the choice is an automated rule | One PySR search per toy |
+| [Toys with the form fixed](#toys-with-the-functional-form-fixed) | Non-linear parameters; **not** the choice of form | Seconds to minutes per candidate |
+| [Toys of the full pipeline](#toys-of-the-full-pipeline) | Most of the effect of the search and choice of candidate, if the choice is an automated rule | One PySR search per toy |
 | [Information criteria](#information-criteria) | Penalty for the number of parameters, for ranking | Free |
 
-All of them are off by default.
+All of them are off by default, except the `AIC`, `AICc` and `BIC` columns, which are always added when the fits use y uncertainties.
 
 ### Independent validation data
 
@@ -48,6 +48,8 @@ model.rank_candidates(by = 'p-value (validation)')
 ```
 
 Every candidate is then also scored on the validation data, with columns `RMSE (validation)`, `Chi2 (validation)`, `NDF (validation)`, `Chi2/NDF (validation)` and `p-value (validation)`, which also appear in `candidates_compact.csv`, the plot titles and `candidates_gof.pdf`. Use `x_val` if the validation data are at different x.
+
+The validation data need the same normalization as the training data. For an unequal split of the events, multiply `y_val`, `y_up_val` and `y_down_val` by (training events) / (validation events); otherwise even the true function fails the comparison.
 
 `NDF (validation)` is the number of validation points, since nothing was fitted to them. But the fitted function has its own statistical uncertainty, and comparing it with new data adds that uncertainty to the data's: without it, Chi2 on the validation data would be on average NDF + (number of floating parameters), and its p-value too small. `Chi2 (validation)` therefore uses the data uncertainties plus the uncertainty of the function from the parameter covariance matrix (`J C J^T`, with `J` the derivatives of the function with respect to its parameters). The Chi2 with data uncertainties only is in the `Chi2 (validation, data unc. only)` column of `candidates.csv`.
 
@@ -83,7 +85,9 @@ An independent dataset is better when one is available.
 model.toys_fixed_structure(candidates = [3, 7], n_toys = 1000, seed = 1)
 ```
 
-For each candidate, pseudo-datasets are generated from its best-fit function with the data uncertainties, all its parameters are refitted, and the p-value is the fraction of toys with a Chi2 at least as large as on the data (`p-value (fixed-structure toys)`, also added to `func_candidates`). This replaces the asymptotic chi2 distribution, which can be inaccurate for few data points or parameters that enter the function non-linearly.
+For each candidate, pseudo-datasets are generated from its best-fit function with the data uncertainties, all its parameters are refitted, and the p-value is the fraction of toys with a Chi2 at least as large as on the data (`p-value (fixed-structure toys)`, also added to `func_candidates`). This replaces the asymptotic chi2 distribution, which can be inaccurate for parameters that enter the function non-linearly.
+
+The data are refitted in the same way as the toys, with all parameters floating. So for a candidate with parameters held fixed in the re-optimization, this is the p-value of its functional form, not of the reported parameter values. If `Chi2 (refitted)` is much lower than `Chi2`, the reported values are not at the best fit.
 
 It does **not** capture the effect of having chosen the form on the same data: like the in-sample p-value, it is optimistic for a chosen candidate.
 
@@ -94,15 +98,19 @@ result = model.toys_full_pipeline(selection = 'AICc', n_toys = 50, seed = 1)
 result['p-value (full-pipeline toys)']
 ```
 
-Pseudo-datasets are generated from the best-fit function of the candidate that `selection` chooses on the data. On each, the whole pipeline is rerun with the same settings (PySR search, re-optimization, goodness of fit), and `selection` chooses a candidate again. The p-value is the fraction of toys whose chosen candidate has an in-sample p-value at most the one on the data. This accounts for the search and the choice of candidate, **provided the choice is made by the rule alone**: a column whose best value wins (`'Chi2/NDF'`, `'p-value'`, `'AICc'`, `'BIC'`, ...), or a function of `func_candidates` that returns a candidate number. Choices made by looking at the plots, or by rerunning with new seeds until a fit looks good, cannot be replayed in toys.
+Pseudo-datasets are generated from the best-fit function of the candidate that `selection` chooses on the data. On each, the whole pipeline is rerun with the same settings (PySR search, re-optimization, goodness of fit), and `selection` chooses a candidate again. The p-value is the fraction of toys whose chosen candidate has an in-sample p-value at most the one on the data. This accounts for most of the effect of the search and the choice of candidate, **provided the choice is made by the rule alone**: a column whose best value wins (`'Chi2/NDF'`, `'p-value'`, `'AICc'`, `'BIC'`, ...), or a function of `func_candidates` that returns a candidate number. Choices made by looking at the plots, or by rerunning with new seeds until a fit looks good, cannot be replayed in toys. The rule cannot use validation columns, since toys have no validation data.
 
-Each toy is a full PySR search, so this takes about as long as `n_toys` fits. The statistical uncertainty of the p-value is `sqrt(p (1 - p) / n_toys)` (`p-value error (full-pipeline toys)`). Toys are reproducible from `seed` and the toy number, so they can be run in parallel batches with the same `seed` and different `first_toy`, and combined: the p-value of all batches together is the fraction of rows of the combined `result['Toys']` tables with `p-value` at most `result['p-value (data)']`.
+The result is less optimistic than the in-sample p-value, but still not fully honest: the pseudo-data come from the chosen function, which already follows some of the noise in the data. It works better for AICc or BIC than for the lowest Chi2/NDF, and helps little if the chosen function has more parameters than needed. Independent validation data are better.
+
+Each toy is a full PySR search, so this takes about as long as `n_toys` fits. The statistical uncertainty of the p-value is `sqrt(p (1 - p) / n_toys)` (`p-value error (full-pipeline toys)`). With `n_toys` toys, a p-value of 0 only means that it is below about `3 / n_toys`.
+
+Toys are reproducible from `seed` and the toy number, so they can be run in parallel batches with the same `seed` and `random_seed` and different `first_toy`. **Run every batch in its own folder**: `fit()` deletes and reuses `./outputs_tmp`, so jobs in one folder crash or mix up their searches. The p-value of all batches together is the fraction with `p-value` at most `result['p-value (data)']` among the rows of the combined `result['Toys']` tables that have a `p-value`.
 
 ### Information criteria
 
 `candidates.csv` has `AIC = Chi2 + 2k`, `AICc = AIC + 2k(k + 1)/(N - k - 1)` and `BIC = Chi2 + k ln(N)`, with `k` = `Num params` and `N` the number of data points. Lower is better, and only differences between candidates matter. Note that PySR's `Complexity` counts the nodes of the expression tree, not the parameters.
 
-They penalize the number of parameters, so choosing by AICc or BIC overfits less than choosing by the lowest Chi2/NDF. But they do not account for the search over functional forms either, so they are for ranking candidates, not a goodness-of-fit test.
+Unlike an F-test, they can compare functions that are not nested, as long as all of them were fitted to the same data points with the same uncertainties, as in one `fit()`. They penalize the number of parameters, so choosing by AICc or BIC overfits less than choosing by the lowest Chi2/NDF. But they do not account for the search over functional forms either, so they are for ranking candidates, not a goodness-of-fit test.
 
 ### Ranking candidates
 
@@ -115,7 +123,7 @@ returns the candidates sorted by a metric, best first (p-values and R2 from high
 ## Recommendations
 
 1. **Decide how you will choose the candidate before looking at the results**, preferably with a rule that penalizes complexity (AICc, BIC) or uses validation data, rather than the lowest Chi2/NDF or the highest p-value.
-2. **Quote the goodness of fit on data that were not used to choose the candidate** (independent validation data or held-out points), or calibrate the in-sample p-value with `toys_full_pipeline()`.
+2. **Quote the goodness of fit on data that were not used to choose the candidate** (independent validation data or held-out points). If you cannot, `toys_full_pipeline()` reduces the bias of the in-sample p-value, but does not remove it.
 3. **Before interpolating into a blinded region**, test the chosen form on a closure test that mimics the blinding: refit without a window of similar width in the sidebands, pass that window's data as `x_val`/`y_val`, and check the prediction and its uncertainty band there. Keep in mind that parameters held fixed in the re-optimization do not contribute to the band ([#77](https://github.com/hftsoi/symbolfit/issues/77)).
 4. **Report how the candidate was chosen**: the rule, and how many runs and seeds you tried.
 
@@ -124,5 +132,5 @@ returns the candidates sorted by a metric, best first (p-values and R2 from high
 - **Uncertainties:** the Chi2 and p-values are only meaningful with real uncertainties. With the default `y_up = y_down = 1`, set `fit_y_unc = False`.
 - **`loss_weights`:** the fit then minimizes a weighted loss, while Chi2 still uses `y_up`/`y_down`.
 - **Asymmetric uncertainties** are handled by choosing `y_up` or `y_down` by the sign of the residual, an approximation of the true likelihood.
-- **Few counts per bin:** a Gaussian Chi2 is unreliable for bins with few events ([#78](https://github.com/hftsoi/symbolfit/issues/78)).
+- **Few counts per bin:** a Gaussian Chi2 is unreliable for bins with fewer than about 100 events ([#78](https://github.com/hftsoi/symbolfit/issues/78)). Validation data and toys do not help, because they assume Gaussian uncertainties too: with the usual asymmetric Poisson errors, all these p-values come out too high.
 - **Parameter uncertainties** are scaled by sqrt(Chi2/NDF) in the re-optimization, which shrinks them for overfitted candidates ([#77](https://github.com/hftsoi/symbolfit/issues/77)).
