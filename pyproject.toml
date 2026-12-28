@@ -24,6 +24,9 @@ ignore = [
 known-first-party = ["symbolfit"]
 
 [tool.pytest.ini_options]
+# On Linux, pytest's faulthandler removes Julia's signal handler when it finishes, so the run
+# can end with a segmentation fault after all tests passed.
+addopts = "-p no:faulthandler"
 markers = [
     "slow: runs the full PySR search, which needs Julia (deselect with -m 'not slow')",
 ]
