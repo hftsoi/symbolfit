@@ -239,7 +239,10 @@ def add_gof(func_candidates, x, y, y_up, y_down, dim):
             Chi2 (before refit): Chi2 of the PySR function before refit with LMFIT,
             Chi2: after refit with LMFIT,
             Chi2/NDF (before refit): similar as above,
-            Chi2/NDF: similar as above.
+            Chi2/NDF: similar as above,
+            AIC, AICc, BIC: information criteria Chi2 + 2k, AIC + 2k(k+1)/(N-k-1) and Chi2 + k ln(N),
+                 with k the number of parameters in the function (not the PySR complexity) and N the
+                 number of data points; lower is better, and only differences between candidates matter.
     """
     # Functions after ROF.
     rmse_values = []
@@ -253,6 +256,11 @@ def add_gof(func_candidates, x, y, y_up, y_down, dim):
     chi2_values_pysr = []
     chi2_ndf_values_pysr = []
     p_values_pysr = []
+
+    # Information criteria (after ROF).
+    aic_values = []
+    aicc_values = []
+    bic_values = []
     rmse_values_pysr = []
 
     for i in range(len(func_candidates)):
@@ -315,6 +323,16 @@ def add_gof(func_candidates, x, y, y_up, y_down, dim):
             chi2_values_pysr.append(round_a_number(chi2_pysr, 4))
             chi2_ndf_values_pysr.append(round_a_number(chi2_ndf_pysr, 4))
             p_values.append(round_a_number(p_value, 4))
+
+            # -2 ln(likelihood) = Chi2 + constant, so these are AIC/AICc/BIC up to a common constant.
+            k = num_fitted_param
+            n = y.size
+            aic = chi2 + 2 * k
+            aicc = aic + 2 * k * (k + 1) / (n - k - 1) if n - k - 1 > 0 else np.nan
+            bic = chi2 + k * np.log(n)
+            aic_values.append(round_a_number(aic, 6))
+            aicc_values.append(round_a_number(aicc, 6))
+            bic_values.append(round_a_number(bic, 6))
             p_values_pysr.append(round_a_number(p_value_pysr, 4))
 
         else:
@@ -335,6 +353,10 @@ def add_gof(func_candidates, x, y, y_up, y_down, dim):
 
         func_candidates["p-value (before ROF)"] = p_values_pysr
         func_candidates["p-value"] = p_values
+
+        func_candidates["AIC"] = aic_values
+        func_candidates["AICc"] = aicc_values
+        func_candidates["BIC"] = bic_values
 
     else:
         func_candidates["RMSE (before ROF)"] = rmse_values_pysr

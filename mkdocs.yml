@@ -36,6 +36,7 @@ nav:
   - Installation: install.md
   - Quick Start: quick_start.md
   - API Reference: class.md
+  - Goodness of Fit: gof.md
   - Citation: citation.md
   - Demos:
       - demo/input.md
@@ -48,6 +49,7 @@ nav:
       - demo/dijet_template_spec.md
       - demo/rediscovery.md
       - demo/extrapolation_sparse2d.md
+      - demo/gof_calibration.md
 
 markdown_extensions:
   - admonition
